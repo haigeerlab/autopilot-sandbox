@@ -1,0 +1,88 @@
+name: release-tag
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: sandbox-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.repository == 'haigeerlab/autopilot-sandbox'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag-object: ${{ steps.package.outputs.tag-object }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s tests -v
+      - name: Verify the pushed tag and package the calculator
+        id: package
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          EVENT_SHA: ${{ github.sha }}
+          RELEASE_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$EVENT_SHA" =~ ^[0-9a-f]{40}$ ]]
+          tag_ref="refs/tags/$RELEASE_TAG"
+          git fetch --force origin "$tag_ref:$tag_ref"
+          RELEASE_TARGET="$(git rev-parse --verify "$EVENT_SHA^{commit}")"
+          export RELEASE_TARGET
+          python3 -B scripts/sandbox_release.py package
+          printf 'tag-object=%s\n' "$(git rev-parse --verify "$tag_ref")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: sandbox-release-${{ github.run_attempt }}
+          path: sandbox-release.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.validate.outputs.artifact-id }}
+      - name: Create or verify the sandbox prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: "1"
+          RELEASE_TAG: ${{ github.ref_name }}
+          TAG_OBJECT: ${{ needs.validate.outputs.tag-object }}
+        run: |
+          tag_ref="refs/tags/$RELEASE_TAG"
+          remote="$(git ls-remote --refs "https://github.com/$GITHUB_REPOSITORY.git" "$tag_ref")"
+          if [[ -z "$TAG_OBJECT" || "$remote" != "$TAG_OBJECT"$'\t'"$tag_ref" ]]; then
+            echo "The remote tag differs from the validated tag" >&2
+            exit 1
+          fi
+          test -s sandbox-release.zip
+          if release="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,name,isDraft,isPrerelease)"; then
+            jq -e --arg tag "$RELEASE_TAG" \
+              '.tagName == $tag and .name == $tag and (.isDraft | not) and .isPrerelease' <<< "$release"
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --pattern sandbox-release.zip --output "$RUNNER_TEMP/published-sandbox-release.zip"
+            cmp sandbox-release.zip "$RUNNER_TEMP/published-sandbox-release.zip"
+          else
+            gh release create "$RELEASE_TAG" sandbox-release.zip --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --prerelease --title "$RELEASE_TAG" --notes "Sandbox release drill"
+          fi
