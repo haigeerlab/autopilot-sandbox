@@ -1,2 +1,8 @@
-# 沙盒的发布流程（第三批切片 17 演练）。改这个文件算 T4，由人审后合并。
-extends: sandbox
+# 沙盒发布验收走插件模板。改这个文件算 T4，由人审后合并。
+extends: plugin-auto
+remove: [reload-claude]
+replace:
+  - id: restart-codex
+    at: after-release
+    by: human
+    run: "ask: 你（核对沙盒计算器的安装验证证据）"

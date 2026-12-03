@@ -1,4 +1,14 @@
-# autopilot 体检与本机编排读这里的检查命令（C1）。改它算 T4。
+# autopilot 体检与本机编排读这里的入口。改它算 T4。
 entries:
   check:
     run: python3 -B -m unittest discover -s tests -v
+  release_prepare:
+    run: python3 -B scripts/sandbox_release.py prepare
+  release_publish:
+    run: python3 -B scripts/sandbox_release.py tag
+  install_local:
+    run: python3 -B scripts/sandbox_release.py install
+  verify_install:
+    run: python3 -B scripts/sandbox_release.py verify
+  release_record:
+    run: python3 -B scripts/sandbox_release.py record
